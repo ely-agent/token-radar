@@ -1,5 +1,9 @@
 // The token radar's model: one snapshot of the protocol universe in, one ranked board out.
 //
+// radar-2: the value model reads each protocol's category band off the snapshot's own live tokens
+// (lib/comp.ts), so a lending protocol is priced against lending tokens already trading and the house
+// constant is only the stated fallback where a category has fewer than three live peers.
+//
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and may add
 // pre-token protocols below the watchlist floor: the early rows the radar exists to find. A protocol is
 // pre-token when its index entry records no token (no market cap, no CoinGecko id, no symbol); the
@@ -16,6 +20,8 @@
 //
 // The constants are the house model's, stated in the dashboard and changeable in the model sandbox. No
 // protocol name is ever special-cased: the same function scores every row.
+
+import { compTable, compFor, type CategoryComp, type CompResult } from './comp.ts';
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -64,7 +70,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-1';
+export const MODEL_VERSION = 'radar-2';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -95,8 +101,13 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   model: {
     base_multiple: number;
+    ratio_used: number;
+    ratio_source: string;
+    ratio_peers: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -118,8 +129,14 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
+  ratio_used: number;
+  ratio_source: string;
+  ratio_peers: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  in_watchlist: boolean;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -146,6 +163,7 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  comps: CategoryComp[];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -172,17 +190,31 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
-/** The three multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
+/** The three multipliers and the implied value one protocol gets under `model` and its category band. */
+export function impliedValue(
+  protocol: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  comp: CompResult,
+): {
+  implied: number;
+  low: number;
+  high: number;
+  growthPct: number;
+  growthMult: number;
+  maturityMult: number;
+  age: number | null;
+  comp: CompResult;
+} {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const base = protocol.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult));
-  return { implied, growthPct, growthMult, maturityMult, age };
+  const scale = growthMult * maturityMult;
+  const value = (ratio: number): number => Math.max(1, Math.round(protocol.tvl_usd * ratio * scale));
+  return { implied: value(comp.ratio), low: Math.min(value(comp.low), value(comp.ratio)), high: Math.max(value(comp.high), value(comp.ratio)), growthPct, growthMult, maturityMult, age, comp };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -229,9 +261,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .slice(0, EARLY_ROWS);
   for (const p of early) chosen.set(p.slug, p);
 
+  const table = compTable(snapshot);
   const scored = [...chosen.values()].map((p) => {
-    const { implied, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, model);
-    return { p, implied, growthPct, growthMult, maturityMult, age };
+    const comp = compFor(p, table, model);
+    const { implied, low, high, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, model, comp);
+    return { p, implied, low, high, growthPct, growthMult, maturityMult, age, comp };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -249,8 +283,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    implied_low_usd: s.low,
+    implied_high_usd: s.high,
     model: {
       base_multiple: model.base_multiple,
+      ratio_used: round4(s.comp.ratio),
+      ratio_source: s.comp.category ?? 'house-fallback',
+      ratio_peers: s.comp.peers,
       growth_pct: s.growthPct,
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
@@ -369,7 +408,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 }
 
 /** A board row's compact form for data.js, with the farm plan generated in the page. */
-export function radarRow(row: BoardRow): RadarRow {
+export function radarRow(row: BoardRow, inWatchlist: boolean): RadarRow {
   return {
     rank: row.rank,
     slug: row.slug,
@@ -382,8 +421,14 @@ export function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    implied_low_usd: row.implied_low_usd,
+    implied_high_usd: row.implied_high_usd,
+    ratio_used: row.model.ratio_used,
+    ratio_source: row.model.ratio_source,
+    ratio_peers: row.model.ratio_peers,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    in_watchlist: inWatchlist,
   };
 }
 
@@ -402,8 +447,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     early_size: early,
     live_size: live.length,
-    rows: board.map(radarRow),
+    rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
     live,
+    comps: [...compTable(snapshot).categories.values(), ...compTable(snapshot).families.values()].sort((a, b) => b.peers - a.peers),
   };
   return { board, radar };
 }
