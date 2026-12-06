@@ -72,11 +72,11 @@ export const MODEL: ModelConstants = {
 /** The model's version label: the dashboard names it and the rules quote it. */
 export const MODEL_VERSION = 'radar-2';
 
-/** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
-export const EARLY_ROWS = 160;
+/** How many pre-token protocols below the watchlist floor the early radar carries, by TVL: every rankable one, capped. */
+export const EARLY_ROWS = 400;
 
-/** How many live-token protocols the Live token view carries, by market cap. */
-export const LIVE_ROWS = 24;
+/** How many live-token protocols the Live token view carries, by market cap: every one the snapshot records. */
+export const LIVE_ROWS = 400;
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -318,35 +318,49 @@ function chainOf(p: SnapshotProtocol): string {
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
 function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
-  if (p.tvl_usd >= 100_000_000) return 100;
+  const tvl = p.tvl_usd;
+  if (tvl >= 5_000_000_000) return 500;
+  if (tvl >= 1_000_000_000) return 300;
+  if (tvl >= 300_000_000) return 200;
+  if (tvl >= 100_000_000) return 150;
+  if (tvl >= 30_000_000) return 100;
+  if (tvl >= 10_000_000) return 75;
   return 50;
 }
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
 function holdDaysFor(age: number | null): number {
   if (age === null) return 30;
+  if (age < 90) return 75;
   if (age < 180) return 60;
   if (age < 365) return 45;
-  return 30;
+  if (age < 730) return 35;
+  return 28;
+}
+
+/** The gas a first transaction costs on the protocol's main chain, in words. */
+function gasFor(chain: string): string {
+  if (chain === 'Ethereum') return 'about $6';
+  if (chain === 'Solana') return 'under $0.05';
+  if (chain === 'Base' || chain === 'Arbitrum' || chain === 'Optimism') return 'about $0.50';
+  return 'about $2';
 }
 
 /** The category's one action, in the words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open.`;
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open.`;
-  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app.`;
-  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} of the chain's staking asset through ${name} and keep the receipt.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedge.`;
-  if (c.includes('prediction')) return `Fund $${capital} and place one market position on ${name}.`;
-  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares.`;
-  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
-  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
-  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`;
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name} on ${chain}, borrow 40% of it against the position, and redeposit the borrow: two qualifying actions for one deposit.`;
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s deepest pool on ${chain}, in the pair its TVL concentrates on, and rebalance the range weekly.`;
+  if (c.includes('bridge')) return `Bridge $${capital} of USDC through ${name} into ${chain}, then use the bridged balance in its own app: a bridge counts only when the funds are used.`;
+  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} of ${chain}'s staking asset through ${name}, keep the receipt, and restake or delegate it as the protocol allows.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedge, keeping the rest of the margin idle.`;
+  if (c.includes('prediction')) return `Fund $${capital} on ${name} and place one position in a market you can read, then a second in a different market.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into ${name}'s main vault on ${chain} and keep the receipt tokens in the same wallet you farm with.`;
+  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain} and hold it through one full interest cycle.`;
+  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset through ${name} on ${chain} and hold it through one distribution.`;
+  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain}, keep the policy file, and renew it before it lapses.`;
+  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open through the next snapshot.`;
 }
 
 /** A protocol's TVL in a reader's short form: $2.75B, $940M, $12.4M. */
@@ -370,58 +384,84 @@ function ageText(age: number | null): string {
   return `${(age / 365).toFixed(1)} years`;
 }
 
+/** A signed percentage, or a neutral phrase when the snapshot reports none. */
+function growthText(change: number | null): string {
+  if (change === null || !Number.isFinite(change)) return 'no 7d figure';
+  return `7d ${change > 0 ? '+' : ''}${change.toFixed(1)}%`;
+}
+
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * A protocol's farm plan: steps, each an action with a cost and a time. The plan is derived from the
+ * protocol's own record (category, chains, TVL, age, seven-day change), never from a hand-written list
+ * of names. A position is sized to the protocol's TVL, held longer when the protocol is young, and
+ * halved when its TVL is falling fast.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
+  const gas = gasFor(chain);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
-  const action = actionFor(p, capital, chain);
-  return [
+  const falling = p.change_7d !== null && p.change_7d < -10;
+  const size = falling ? Math.max(25, Math.round(capital / 2)) : capital;
+  const steps: FarmStep[] = [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
       cost: 'under $3 of gas for the first transaction',
       time: '5 minutes',
     },
     {
-      text: action,
-      cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`,
+      text: actionFor(p, size, chain),
+      cost: `$${size} of capital and ${gas} of gas`,
       time: '15 minutes to set up',
     },
     {
       text: `Repeat one qualifying action each week on ${chain}: a deposit, a borrow, a swap, a liquidity add or a governance vote.`,
-      cost: 'about $2 of gas a week',
+      cost: `${gas} of gas a week`,
       time: '10 minutes a week',
     },
     {
       text: `Hold the position at least ${hold} days so the activity is counted in more than one snapshot.`,
-      cost: `the $${capital} stays in the position`,
+      cost: `the $${size} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Watch ${p.name}'s official site and social account for a points or token announcement: it holds ${shortUsd(p.tvl_usd)} of TVL and has run ${ageText(age)} with no token on record.`,
+      text: `Watch ${p.name}'s official site and social account for a points or token announcement: it holds ${shortUsd(p.tvl_usd)} of TVL, ${growthText(p.change_7d)}, and has run ${ageText(age)} with no token on record.`,
       cost: 'free to watch, and never share a seed phrase',
       time: '10 minutes a week',
     },
+  ];
+  if (falling) {
+    steps.push({
+      text: `TVL is down ${Math.abs(p.change_7d!).toFixed(1)}% in seven days: keep the position at $${size} until it stabilizes, and do not add on the way down.`,
+      cost: 'no extra capital',
+      time: '5 minutes to check',
+    });
+  } else if (p.change_7d !== null && p.change_7d > 10) {
+    steps.push({
+      text: `TVL is up ${p.change_7d.toFixed(1)}% in seven days: enter with half of $${size} first and add the rest only after a week holds.`,
+      cost: `$${size} in two parts`,
+      time: '2 weeks',
+    });
+  }
+  steps.push(
     {
-      text: `If a claim opens, claim only from the page ${p.name} publishes, and never pay a fee to claim.`,
+      text: `If a claim opens, claim only from the page ${p.name} publishes, never pay a fee to claim, and move claimed tokens to a wallet you control.`,
       cost: 'no fee to check, and never pay to claim',
       time: '15 minutes when it opens',
     },
     {
-      text: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
+      text: `Write the wallet, the dates and every transaction in a farm log, and set an exit: unwind if TVL falls 30% from here or the points program ends.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },
-  ];
+  );
+  return steps;
 }
 
-/** The live-token protocols, by market cap, for the dashboard's Live token view. */
+/** The live-token protocols with a recorded market cap, by market cap, for the dashboard's Live token view. */
 export function liveRows(snapshot: Snapshot): LiveRow[] {
   return snapshot.protocols
-    .filter((p) => !isPreToken(p) && p.category !== 'CEX')
+    .filter((p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null)
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
     .slice(0, LIVE_ROWS)
     .map((p) => ({

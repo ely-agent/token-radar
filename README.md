@@ -26,6 +26,10 @@ implied = TVL × categoryRatio × growthMultiplier × maturityMultiplier
 
 Protocols that already have a token are never ranked: they are the market's own values, shown on their own tab, and they are the only thing that sets the ratios. No protocol is named anywhere in the model.
 
+## What the board carries
+
+Every watchlist protocol (the floor) plus every rankable pre-token protocol below it: 226 rows on this snapshot, each with its peer band and a farm plan. A plan's capital comes from the protocol's TVL band, its hold from the protocol's age, its gas from its main chain and its action from its category; a protocol whose TVL fell more than 10% in a week is farmed at half size with a caution step, and one that rose more than 10% is entered in two parts. Every step states its cost and its time.
+
 ---
 
 <sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>

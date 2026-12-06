@@ -42,7 +42,49 @@
 
   // ---- state --------------------------------------------------------------------------------------
 
-  const state = { q: '', cat: '', chain: '', watch: false, sort: 'rank' };
+  const state = { q: '', cat: '', chain: '', watch: false, sort: 'rank', view: 'radar' };
+
+  // ---- the address bar ---------------------------------------------------------------------------
+  // The page's state lives in the hash (#v=radar&s=slug&q=...&c=...&ch=...&w=1&o=rank): a view can be
+  // linked, reloaded and screenshotted exactly, and the browser's back button works.
+
+  function readHash() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    state.q = h.get('q') || '';
+    state.cat = h.get('c') || '';
+    state.chain = h.get('ch') || '';
+    state.watch = h.get('w') === '1';
+    state.sort = h.get('o') || 'rank';
+    state.view = h.get('v') || 'radar';
+    selected = h.get('s') || null;
+  }
+
+  function writeHash() {
+    const h = new URLSearchParams();
+    if (state.view !== 'radar') h.set('v', state.view);
+    if (selected) h.set('s', selected);
+    if (state.q) h.set('q', state.q);
+    if (state.cat) h.set('c', state.cat);
+    if (state.chain) h.set('ch', state.chain);
+    if (state.watch) h.set('w', '1');
+    if (state.sort !== 'rank') h.set('o', state.sort);
+    const s = h.toString();
+    history.replaceState(null, '', s ? `#${s}` : location.pathname);
+  }
+
+  /** Put the page's controls where the state is, after a hash change or at load. */
+  function applyState() {
+    if (!document.getElementById(`view-${state.view}`)) state.view = 'radar';
+    $('q').value = state.q;
+    $('f-cat').value = state.cat;
+    $('f-chain').value = state.chain;
+    $('f-watch').checked = state.watch;
+    $('f-sort').value = state.sort;
+    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.view === state.view);
+    for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === `view-${state.view}`);
+    markSort();
+    renderAll();
+  }
 
   const matches = (r) => {
     if (state.cat && (r.category || 'Unclassified') !== state.cat) return false;
@@ -89,7 +131,7 @@
 
   function renderHead() {
     $('ver').textContent = D.model_version || 'radar-2';
-    $('head-meta').innerHTML = `<span>snapshot <b>${esc(D.as_of)}</b></span><span>${D.board_size} ranked rows</span><span>${D.watchlist_size} on the watchlist</span><span>${D.early_size} early finds below the floor</span><span>${D.live_size} trading kept apart</span>`;
+    $('head-meta').innerHTML = `<span>snapshot <b>${esc(D.as_of)}</b></span><span>${D.board_size} ranked rows</span><span>${D.watchlist_size} on the watchlist</span><span>${D.early_size} early finds below the floor</span><span>${D.live_size} priced tokens kept apart</span>`;
     $('stats').innerHTML = [
       ['Watchlist coverage', `${D.watchlist_size}/${D.watchlist_size}`, 'every floor protocol ranked'],
       ['Board size', String(D.board_size), `of ${D.board_size + 0} scored`],
@@ -129,7 +171,7 @@
           <td class="num">${usd(r.tvl_usd)}</td>
           <td class="num ${r.change_7d > 0 ? 'up' : r.change_7d < 0 ? 'down' : ''}">${pct(r.change_7d)}</td>
           <td class="num">${days(r.age_days)}</td>
-          <td class="num strong">${usd(r.implied_value_usd)}</td>
+          <td class="num strong">${usd(r.implied_value_usd)}<div class="mult">${ratio(r.ratio_used)} · ${r.ratio_peers}p</div></td>
           <td class="num bar-cell"><span class="bar" style="width:${w}%"></span><span class="band" style="width:${bandW}%"></span></td>
         </tr>`;
       })
@@ -214,7 +256,7 @@
       <h3>What it does not claim</h3>
       <p>A protocol whose record carries no token may still have one the record misses, and a high implied value is the entry's claim, not a fact about the future. The band says how much of it depends on the category rather than the protocol: a wide band means the peers disagree about what this kind of protocol is worth.</p>
       <h3>Farm plan rules</h3>
-      <p>Capital comes from the protocol's TVL band ($${50} below $100M up to $${250} above $5B), the hold from its age (60 days under six months, 45 under a year, 30 after), and the action from its category. Every plan states cost and time for each step, and no plan asks for a signature from a page it does not name.</p>`;
+      <p>Capital comes from the protocol's TVL band ($50 below $10M up to $500 above $5B), the hold from its age (75 days under three months down to 28 after two years), the gas from its main chain, and the action from its category; a protocol whose TVL fell more than 10% in seven days is farmed at half size with an added caution step, and one that rose more than 10% is entered in two parts. Every plan states cost and time for each step, and no plan asks for a signature from a page it does not name.</p>`;
   }
 
   // ---- wiring -------------------------------------------------------------------------------------
@@ -226,11 +268,11 @@
     renderDetail();
   }
 
-  $('q').addEventListener('input', (e) => { state.q = e.target.value.trim(); shown = PAGE; renderAll(); });
-  $('f-cat').addEventListener('change', (e) => { state.cat = e.target.value; shown = PAGE; renderAll(); });
-  $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; shown = PAGE; renderAll(); });
-  $('f-watch').addEventListener('change', (e) => { state.watch = e.target.checked; shown = PAGE; renderAll(); });
-  $('f-sort').addEventListener('change', (e) => { state.sort = e.target.value; shown = PAGE; renderAll(); markSort(); });
+  $('q').addEventListener('input', (e) => { state.q = e.target.value.trim(); shown = PAGE; renderAll(); writeHash(); });
+  $('f-cat').addEventListener('change', (e) => { state.cat = e.target.value; shown = PAGE; renderAll(); writeHash(); });
+  $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; shown = PAGE; renderAll(); writeHash(); });
+  $('f-watch').addEventListener('change', (e) => { state.watch = e.target.checked; shown = PAGE; renderAll(); writeHash(); });
+  $('f-sort').addEventListener('change', (e) => { state.sort = e.target.value; shown = PAGE; renderAll(); markSort(); writeHash(); });
   $('more').addEventListener('click', () => { shown += PAGE; renderRows(); });
 
   // The column headers sort too: one click sets the same order the select shows.
@@ -242,6 +284,7 @@
     shown = PAGE;
     renderRows();
     markSort();
+    writeHash();
   });
 
   $('rows').addEventListener('click', (e) => {
@@ -249,13 +292,16 @@
     if (!tr) return;
     selected = tr.dataset.slug;
     renderAll();
+    writeHash();
   });
 
   $('tabs').addEventListener('click', (e) => {
     const b = e.target.closest('.tab');
     if (!b) return;
+    state.view = b.dataset.view;
     for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t === b);
-    for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === `view-${b.dataset.view}`);
+    for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === `view-${state.view}`);
+    writeHash();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -267,12 +313,15 @@
     const next = e.key === 'j' ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1);
     selected = rows[next].slug;
     renderAll();
+    writeHash();
   });
+
+  window.addEventListener('hashchange', () => { readHash(); shown = PAGE; applyState(); });
 
   renderHead();
   renderFilters();
   renderLive();
   renderMethod();
-  markSort();
-  renderAll();
+  readHash();
+  applyState();
 })();
