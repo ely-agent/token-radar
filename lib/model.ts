@@ -137,6 +137,8 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   in_watchlist: boolean;
+  /** The board's own farm plan, so the page shows exactly what board.json carries. */
+  farm_steps: string[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -347,8 +349,29 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** A protocol's TVL in a reader's short form: $2.75B, $940M, $12.4M. */
+function shortUsd(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '$0';
+  const units: [number, string][] = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (const [size, suffix] of units) {
+    if (n >= size) {
+      const v = n / size;
+      return `$${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)}${suffix}`;
+    }
+  }
+  return `$${Math.round(n)}`;
+}
+
+/** A protocol's age in words, for a plan a reader can act on. */
+function ageText(age: number | null): string {
+  if (age === null) return 'an unrecorded time';
+  if (age < 60) return `${age} days`;
+  if (age < 730) return `${Math.round(age / 30)} months`;
+  return `${(age / 365).toFixed(1)} years`;
+}
+
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
+ * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived from
  * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
@@ -368,19 +391,24 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+      text: `Repeat one qualifying action each week on ${chain}: a deposit, a borrow, a swap, a liquidity add or a governance vote.`,
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
+      text: `Hold the position at least ${hold} days so the activity is counted in more than one snapshot.`,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
+      text: `Watch ${p.name}'s official site and social account for a points or token announcement: it holds ${shortUsd(p.tvl_usd)} of TVL and has run ${ageText(age)} with no token on record.`,
+      cost: 'free to watch, and never share a seed phrase',
+      time: '10 minutes a week',
+    },
+    {
+      text: `If a claim opens, claim only from the page ${p.name} publishes, and never pay a fee to claim.`,
       cost: 'no fee to check, and never pay to claim',
-      time: '10 minutes',
+      time: '15 minutes when it opens',
     },
     {
       text: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
@@ -429,6 +457,7 @@ export function radarRow(row: BoardRow, inWatchlist: boolean): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     in_watchlist: inWatchlist,
+    farm_steps: row.farm_steps,
   };
 }
 
@@ -437,6 +466,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const table = compTable(snapshot);
+  const comps = [...table.categories.values(), ...table.families.values()];
+  if (table.global !== null) comps.push(table.global);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -449,7 +481,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
     live,
-    comps: [...compTable(snapshot).categories.values(), ...compTable(snapshot).families.values()].sort((a, b) => b.peers - a.peers),
+    comps: comps.sort((a, b) => b.peers - a.peers),
   };
   return { board, radar };
 }
@@ -497,10 +529,20 @@ export function parseSnapshot(text: string): Snapshot {
   };
 }
 
-/** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared implied value, and farm steps. */
+/** Why a board is not one the gate will take, or null: size, coverage, ranks, order, one shared implied value, and farm steps. */
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
-  const slugs = new Set(board.map((r) => r.slug));
-  const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
+  if (board.length < 100 || board.length > 4000) return `the board holds ${board.length} rows, outside the gate's 100 to 4,000`;
+  const known = new Set(snapshot.protocols.map((p) => p.slug));
+  const seen = new Set<string>();
+  for (const r of board) {
+    if (typeof r.slug !== 'string' || r.slug.length < 1 || r.slug.length > 128 || /\s/.test(r.slug)) return `a row has the bad slug ${JSON.stringify(r.slug)}`;
+    if (seen.has(r.slug)) return `the slug ${r.slug} appears twice`;
+    seen.add(r.slug);
+    if (!known.has(r.slug)) return `the slug ${r.slug} is not one of the snapshot's protocols`;
+    if (typeof r.name !== 'string' || r.name.trim() === '') return `${r.slug} has no name`;
+    if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0 || r.implied_value_usd > 100_000_000_000_000) return `${r.slug} has implied value ${r.implied_value_usd}`;
+  }
+  const missing = snapshot.watchlist.filter((s) => !seen.has(s));
   if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;

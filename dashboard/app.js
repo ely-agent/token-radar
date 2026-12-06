@@ -26,40 +26,18 @@
   const ratio = (n) => (Number.isFinite(n) ? `${n.toFixed(2)}x` : '–');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  // ---- the farm plan, from the row's own record ---------------------------------------------------
-  // Mirrors the program's planner: the category picks the action, the TVL the capital, the age the hold.
+  // ---- the farm plan -------------------------------------------------------------------------------
+  // The plan is the board's own: data.js carries each row's farm_steps exactly as board.json does, so
+  // the page and the artifact never disagree. Each step is one string, "action Cost: ... Time: ...".
 
-  const capitalFor = (tvl) => (tvl >= 5e9 ? 250 : tvl >= 1e9 ? 150 : tvl >= 1e8 ? 100 : 50);
-  const holdFor = (age) => (age === null ? 30 : age < 180 ? 60 : age < 365 ? 45 : 30);
-
-  const actionFor = (r, capital, chain) => {
-    const c = (r.category || '').toLowerCase();
-    const n = r.name;
-    if (/lend|cdp|collateral/.test(c)) return `Supply $${capital} of USDC to ${n} on ${chain} and keep the position open.`;
-    if (/dex|yield|leveraged farm/.test(c)) return `Provide $${capital} of liquidity to ${n}'s main pool on ${chain} and keep it open.`;
-    if (/bridge/.test(c)) return `Bridge $${capital} of USDC to ${chain} through ${n} and use the bridged funds in its app.`;
-    if (/staking|restak/.test(c)) return `Stake $${capital} of the chain's staking asset through ${n} and keep the receipt.`;
-    if (/perpetual|derivative/.test(c)) return `Deposit $${capital} of USDC as margin on ${n} and open one small hedge.`;
-    if (/prediction/.test(c)) return `Fund $${capital} and place one market position on ${n}.`;
-    if (/curator|allocator/.test(c)) return `Deposit $${capital} into a ${n} vault on ${chain} and keep the shares.`;
-    if (/stable/.test(c)) return `Mint or deposit $${capital} of the stable asset through ${n} on ${chain}.`;
-    if (/rwa/.test(c)) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
-    if (/insurance/.test(c)) return `Buy $${capital} of cover from ${n} on ${chain} and keep the policy.`;
-    return `Deposit $${capital} of USDC into ${n} on ${chain} and keep the position open.`;
-  };
-
-  const planFor = (r) => {
-    const chain = (r.chains && r.chains[0]) || 'its main chain';
-    const capital = capitalFor(r.tvl_usd);
-    const hold = holdFor(r.age_days);
-    return [
-      { step: `Use a fresh wallet that holds only the funds you plan to farm, seed phrase offline.`, cost: 'under $3 gas', time: '5 min' },
-      { step: actionFor(r, capital, chain), cost: `$${capital} + ~$${capital >= 150 ? 8 : 4} gas`, time: '15 min setup' },
-      { step: 'Make one qualifying action a week: a deposit, a borrow, a swap or a vote.', cost: '~$2 gas a week', time: '10 min a week' },
-      { step: `Hold the position at least ${hold} days so the activity lands in more than one snapshot.`, cost: `$${capital} stays in`, time: `${hold} days` },
-      { step: `Open ${r.name}'s own rewards page and claim only from the link it publishes.`, cost: 'free to check, never pay to claim', time: '10 min' },
-      { step: 'Log the wallet, dates and every transaction so the position can be repeated or unwound.', cost: 'nothing but the log', time: '5 min' },
-    ];
+  const splitStep = (s) => {
+    const at = s.indexOf(' Cost: ');
+    if (at < 0) return { step: s, cost: '', time: '' };
+    const step = s.slice(0, at);
+    const rest = s.slice(at + 7);
+    const t = rest.indexOf(' Time: ');
+    if (t < 0) return { step, cost: rest, time: '' };
+    return { step, cost: rest.slice(0, t), time: rest.slice(t + 7) };
   };
 
   // ---- state --------------------------------------------------------------------------------------
@@ -82,11 +60,26 @@
 
   const sorters = {
     rank: (a, b) => a.rank - b.rank,
+    name: (a, b) => a.name.localeCompare(b.name),
     value: (a, b) => b.implied_value_usd - a.implied_value_usd,
     tvl: (a, b) => b.tvl_usd - a.tvl_usd,
     growth: (a, b) => (b.change_7d ?? -1e9) - (a.change_7d ?? -1e9),
     age: (a, b) => (a.age_days ?? 1e9) - (b.age_days ?? 1e9),
   };
+
+  /** The sorts that read lowest-first; every other one reads highest-first. */
+  const ASCENDING = new Set(['rank', 'name', 'age']);
+
+  /** Mark the board's header cell that is sorting, with its direction. */
+  function markSort() {
+    for (const th of document.querySelectorAll('.board thead th[data-sort]')) {
+      const on = th.dataset.sort === state.sort;
+      th.classList.toggle('sorted', on);
+      th.classList.toggle('asc', on && ASCENDING.has(state.sort));
+      th.classList.toggle('desc', on && !ASCENDING.has(state.sort));
+      th.setAttribute('aria-sort', on ? (ASCENDING.has(state.sort) ? 'ascending' : 'descending') : 'none');
+    }
+  }
 
   const filtered = () => D.rows.filter(matches).sort(sorters[state.sort] || sorters.rank);
 
@@ -155,9 +148,7 @@
       return;
     }
     const comp = compOf(r.ratio_source);
-    const capital = capitalFor(r.tvl_usd);
-    const hold = holdFor(r.age_days);
-    const rows = planFor(r);
+    const steps = (r.farm_steps || []).map(splitStep);
     box.innerHTML = `
       <div class="dhead">
         <div>
@@ -176,17 +167,17 @@
         <div class="calc-row total"><span>Implied value</span><b>${usd(r.implied_value_usd)}</b></div>
       </div>
 
+      <div class="plan">
+        <div class="ctitle">Farm plan: ${steps.length} steps, each with its cost and time</div>
+        <ol>${steps.map((s) => `<li><div class="step">${esc(s.step)}</div><div class="meta"><span>${esc(s.cost)}</span><span>${esc(s.time)}</span></div></li>`).join('')}</ol>
+      </div>
+
       ${comp ? `<div class="comps">
         <div class="ctitle">Where the ratio comes from: ${esc(comp.category)} (${comp.peers} live tokens, median ${ratio(comp.median)}, ${ratio(comp.p25)}–${ratio(comp.p75)})</div>
         <table class="mini"><thead><tr><th>Live peer</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Cap / TVL</th></tr></thead><tbody>
         ${comp.examples.map((e) => `<tr><td>${esc(e.name)}</td><td class="num">${usd(e.tvl_usd)}</td><td class="num">${usd(e.mcap_usd)}</td><td class="num">${ratio(e.ratio)}</td></tr>`).join('')}
         </tbody></table></div>`
-        : `<div class="note">No category has three live peers here, so this row uses the house fallback of ${ratio(D.model.base_multiple)}. It is stated, never hidden.</div>`}
-
-      <div class="plan">
-        <div class="ctitle">Farm plan: $${capital} for ${hold} days</div>
-        <ol>${rows.map((s) => `<li><div class="step">${esc(s.step)}</div><div class="meta"><span>${esc(s.cost)}</span><span>${esc(s.time)}</span></div></li>`).join('')}</ol>
-      </div>`;
+        : `<div class="note">No category has three live peers here, so this row uses the house fallback of ${ratio(D.model.base_multiple)}. It is stated, never hidden.</div>`}`;
   }
 
   // ---- live + method ------------------------------------------------------------------------------
@@ -229,6 +220,8 @@
   // ---- wiring -------------------------------------------------------------------------------------
 
   function renderAll() {
+    // A selection the filters hid is cleared, so the panel never shows a row the board does not.
+    if (selected !== null && !filtered().some((x) => x.slug === selected)) selected = null;
     renderRows();
     renderDetail();
   }
@@ -237,8 +230,19 @@
   $('f-cat').addEventListener('change', (e) => { state.cat = e.target.value; shown = PAGE; renderAll(); });
   $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; shown = PAGE; renderAll(); });
   $('f-watch').addEventListener('change', (e) => { state.watch = e.target.checked; shown = PAGE; renderAll(); });
-  $('f-sort').addEventListener('change', (e) => { state.sort = e.target.value; shown = PAGE; renderAll(); });
+  $('f-sort').addEventListener('change', (e) => { state.sort = e.target.value; shown = PAGE; renderAll(); markSort(); });
   $('more').addEventListener('click', () => { shown += PAGE; renderRows(); });
+
+  // The column headers sort too: one click sets the same order the select shows.
+  document.querySelector('.board thead').addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort]');
+    if (!th) return;
+    state.sort = th.dataset.sort;
+    $('f-sort').value = state.sort;
+    shown = PAGE;
+    renderRows();
+    markSort();
+  });
 
   $('rows').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-slug]');
@@ -269,5 +273,6 @@
   renderFilters();
   renderLive();
   renderMethod();
+  markSort();
   renderAll();
 })();
